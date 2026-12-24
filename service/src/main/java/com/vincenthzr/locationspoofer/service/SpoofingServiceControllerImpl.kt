@@ -8,14 +8,19 @@ class SpoofingServiceControllerImpl : SpoofingServiceController {
     override val isRunning: Boolean
         get() = SpoofingService.isRunning
 
-    override fun startForeground(context: Context, lat: Double, lng: Double) {
-        context.startForegroundService(
-            Intent(context, SpoofingService::class.java).apply {
-                action = SpoofingService.ACTION_START
-                putExtra(SpoofingService.EXTRA_LAT, lat)
-                putExtra(SpoofingService.EXTRA_LNG, lng)
-            }
-        )
+    override fun startForeground(context: Context, lat: Double, lng: Double): Boolean {
+        return try {
+            context.startForegroundService(
+                Intent(context, SpoofingService::class.java).apply {
+                    action = SpoofingService.ACTION_START
+                    putExtra(SpoofingService.EXTRA_LAT, lat)
+                    putExtra(SpoofingService.EXTRA_LNG, lng)
+                }
+            ) != null
+        } catch (e: Throwable) {
+            android.util.Log.e("LocationSpoofer", "Failed to start SpoofingService", e)
+            false
+        }
     }
 
     override fun stop(context: Context) {

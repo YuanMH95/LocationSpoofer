@@ -6,6 +6,9 @@ import com.vincenthzr.locationspoofer.data.model.RoutePoint
 import com.vincenthzr.locationspoofer.data.state.SpoofingState
 import com.vincenthzr.locationspoofer.utils.CoordinateUtils
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
@@ -27,16 +30,8 @@ class ConfigManager(private val context: Context, private val rootManager: RootM
     // 不随 lat/lng/active 这类瞬时状态一起在调用方逐层透传，这里每次发布时直接读取最新值即可。
     private val settingsManager = SettingsManager(context)
 
-    private var lastGeocodedLat = -999.0
-    private var lastGeocodedLng = -999.0
-    private var cachedProvince = ""
-    private var cachedCity = ""
-    private var cachedDistrict = ""
-    private var cachedStreet = ""
-    private var cachedStreetNum = ""
-    private var cachedAddressText = ""
-    private var cachedCountry = ""
-    private var cachedPoiName = ""
+    private data class AddressCache(val point: CoordinateUtils.LatLng, val fields: Map<String, String>)
+    @Volatile private var addressCache: AddressCache? = null
 
     suspend fun saveConfig(
         lat: Double,
@@ -61,7 +56,11 @@ class ConfigManager(private val context: Context, private val rootManager: RootM
         stopAtDestination: Boolean = false,
         enableStepSimulation: Boolean = true,
         stepCadenceSpm: Int = 165,
-        isAutoCadence: Boolean = true
+        isAutoCadence: Boolean = true,
+        queueOnFailure: Boolean = true,
+        sessionRealism: Pair<Int, Int>? = null,
+        shouldWrite: (() -> Boolean)? = null,
+        onPublished: ((JSONObject) -> Unit)? = null
     ): Boolean = withContext(Dispatchers.IO) {
         val routeArray = JSONArray()
         routePoints.forEach { p ->
@@ -73,7 +72,7 @@ class ConfigManager(private val context: Context, private val rootManager: RootM
 
 
         val json = JSONObject().apply {
-            putPosition(this, lat, lng)
+            putPosition(this, lat, lng, lookupAddress = active)
             put("active", active)
             put("sim_mode", simMode)
             put("sim_bearing", simBearing.toDouble())
@@ -97,10 +96,14 @@ class ConfigManager(private val context: Context, private val rootManager: RootM
             appCoordinateSystems.forEach { (pkg, sys) -> coordSysObj.put(pkg, sys) }
             put("app_coordinate_systems", coordSysObj)
 
-            put("route_distance_offset", SpoofingState.routeDistanceOffset)
+            put("route_distance_offset", if (sessionRealism == null) SpoofingState.routeDistanceOffset else 0.0)
             putPersistentSettings(this)
+            if (sessionRealism != null) {
+                put("realism_level", sessionRealism.first)
+                put("speed_fluctuation_pct", sessionRealism.second)
+            }
         }
-        write(json)
+        write(json, queueOnFailure, shouldWrite, onPublished)
     }
 
     private val _writeFailures = MutableSharedFlow<Unit>(extraBufferCapacity = 1, onBufferOverflow = BufferOverflow.DROP_OLDEST)
@@ -114,28 +117,26 @@ class ConfigManager(private val context: Context, private val rootManager: RootM
      * 覆盖掉别人刚写入的字段（例如悬浮窗刚把路线暂停，界面的周边数据刷新又把路线模式写回去）。
      * 还没有配置（未开始模拟）或发布失败时返回 false；未发布的最新状态会在框架重连后重试。
      */
-    suspend fun patchConfig(mutate: (JSONObject) -> Unit): Boolean = withContext(Dispatchers.IO) {
+    suspend fun patchConfig(
+        shouldWrite: () -> Boolean = { true },
+        mutate: (JSONObject) -> Unit
+    ): Boolean = withContext(Dispatchers.IO) {
         // 读取、修改、写入整体放在锁内：并发的局部更新若各自基于同一份旧配置修改，后写的会冲掉先写的改动
         writeMutex.withLock {
+            currentCoroutineContext().ensureActive()
+            if (!shouldWrite()) return@withLock false
             val base = lastJson ?: return@withLock false
             val json = JSONObject(base.toString())
             mutate(json)
             putPersistentSettings(json)
-            writeLocked(json)
+            writeLocked(json, patchBase = base)
         }
     }
 
     /** 写入坐标及其派生字段（WGS-84 / BD-09 坐标、逆地理编码地址）；移动超过 500 米才重新逆地理编码。需在 IO 线程调用 */
-    fun putPosition(json: JSONObject, lat: Double, lng: Double) {
-        refreshGeocodeIfMoved(lat, lng)
-        json.put("province", cachedProvince)
-        json.put("city", cachedCity)
-        json.put("district", cachedDistrict)
-        json.put("street", cachedStreet)
-        json.put("streetNum", cachedStreetNum)
-        json.put("address", cachedAddressText)
-        json.put("country", cachedCountry)
-        json.put("poiName", cachedPoiName)
+    fun putPosition(json: JSONObject, lat: Double, lng: Double, lookupAddress: Boolean = true) {
+        val fields = if (lookupAddress) addressAt(lat, lng) else emptyMap()
+        for (key in addressKeys) json.put(key, fields[key].orEmpty())
 
         val wgs = CoordinateUtils.gcj02ToWgs84(lat, lng)
         val bd = CoordinateUtils.gcj02ToBd09(lat, lng)
@@ -148,6 +149,12 @@ class ConfigManager(private val context: Context, private val rootManager: RootM
     }
 
     fun putEnvironment(json: JSONObject, wifiJson: String, cellJson: String, bluetoothJson: String) {
+        putWifi(json, wifiJson)
+        json.put("cell_json", JSONArray(cellJson))
+        json.put("bluetooth_json", JSONArray(bluetoothJson))
+    }
+
+    internal fun putWifi(json: JSONObject, wifiJson: String) {
         val wifiObj = try {
             JSONObject(wifiJson)
         } catch (e: Exception) {
@@ -158,8 +165,6 @@ class ConfigManager(private val context: Context, private val rootManager: RootM
             }
         }
         json.put("wifi_json", wifiObj)
-        json.put("cell_json", JSONArray(cellJson))
-        json.put("bluetooth_json", JSONArray(bluetoothJson))
     }
 
     /** 独立于每次模拟会话的常驻设置项，调用方不逐层透传，每次发布时直接读取最新值 */
@@ -178,48 +183,93 @@ class ConfigManager(private val context: Context, private val rootManager: RootM
         json.put("altitude_variation_m", settingsManager.altitudeVariationM)
     }
 
-    private fun refreshGeocodeIfMoved(lat: Double, lng: Double) {
-        val dist = FloatArray(1)
-        if (lastGeocodedLat != -999.0) {
-            android.location.Location.distanceBetween(lastGeocodedLat, lastGeocodedLng, lat, lng, dist)
-        }
-        if (lastGeocodedLat != -999.0 && dist[0] <= 500f) return
-        lastGeocodedLat = lat
-        lastGeocodedLng = lng
-        try {
-            val geocoder = android.location.Geocoder(context, java.util.Locale.CHINA)
-            // lat/lng 是 GCJ-02，而 Geocoder 按 Android 规范接收 WGS-84；直接传 GCJ-02 会被后端再加密一次，
-            // 偏出数百米、反查到错误的街道（issue #62：广州塔 → 赏湖街）
-            val wgs = CoordinateUtils.gcj02ToWgs84(lat, lng)
+    private val addressKeys = listOf("province", "city", "district", "street", "streetNum", "address", "country", "poiName")
 
+    // Publish one immutable cache entry. No monitor or configuration lock across the Binder call.
+    private fun addressAt(lat: Double, lng: Double): Map<String, String> {
+        val point = CoordinateUtils.LatLng(lat, lng)
+        addressCache?.let { if (GeoMath.distance(it.point, point) <= 500.0) return it.fields }
+        val fields = try {
+            val wgs = CoordinateUtils.gcj02ToWgs84(lat, lng)
             @Suppress("DEPRECATION")
-            val addresses = geocoder.getFromLocation(wgs.lat, wgs.lng, 1)
-            if (!addresses.isNullOrEmpty()) {
-                val addr = addresses[0]
-                cachedProvince = addr.adminArea ?: ""
-                cachedCity = addr.locality ?: addr.subAdminArea ?: ""
-                cachedDistrict = addr.subLocality ?: ""
-                cachedStreet = addr.thoroughfare ?: ""
-                cachedStreetNum = addr.subThoroughfare ?: ""
-                cachedAddressText = addr.getAddressLine(0) ?: ""
-                cachedCountry = addr.countryName ?: "中国"
-                cachedPoiName = addr.featureName ?: ""
-            }
-        } catch (e: Exception) {
-            // 逆地理编码失败时静默降级
+            val addr = Geocoder(context, java.util.Locale.CHINA)
+                .getFromLocation(wgs.lat, wgs.lng, 1)?.firstOrNull()
+            if (addr == null) emptyMap() else mapOf(
+                "province" to addr.adminArea.orEmpty(),
+                "city" to (addr.locality ?: addr.subAdminArea).orEmpty(),
+                "district" to addr.subLocality.orEmpty(),
+                "street" to addr.thoroughfare.orEmpty(),
+                "streetNum" to addr.subThoroughfare.orEmpty(),
+                "address" to addr.getAddressLine(0).orEmpty(),
+                "country" to (addr.countryName ?: "中国"),
+                "poiName" to addr.featureName.orEmpty()
+            )
+        } catch (_: Exception) {
+            emptyMap()
+        }
+        addressCache = AddressCache(point, fields)
+        return fields
+    }
+
+    // Motion writes run under writeMutex. Never wait for geocoding inside that lock.
+    internal fun putMotionPosition(json: JSONObject, lat: Double, lng: Double) {
+        putPosition(json, lat, lng, lookupAddress = false)
+        val point = CoordinateUtils.LatLng(lat, lng)
+        val cached = addressCache
+        if (cached != null && GeoMath.distance(cached.point, point) <= 500.0) {
+            cached.fields.forEach { (key, value) -> json.put(key, value) }
+        } else {
+            scheduleAddressLookup(point)
         }
     }
 
+    private var addressLookup: kotlinx.coroutines.Job? = null
+    private fun scheduleAddressLookup(point: CoordinateUtils.LatLng) {
+        if (addressLookup?.isActive == true) return
+        addressLookup = scope.launch { addressAt(point.lat, point.lng) }
+    }
+
     private val writeMutex = Mutex()
+    private val pendingPublication = PendingPublication()
 
     private val transportPrefs = context.getSharedPreferences("framework_config_state", Context.MODE_PRIVATE)
     private val publisher = FrameworkConfigPublisher()
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
-    @Volatile
-    private var lastJson: JSONObject? = transportPrefs.getString("desired_config", null)?.let {
-        runCatching { JSONObject(it) }.getOrNull()
+    private fun readColdSnapshot(): JSONObject? {
+        // Only installations without a snapshot may fall back to legacy app_settings.
+        val raw = transportPrefs.getString("desired_config", null) ?: return null
+        val json = runCatching { JSONObject(raw) }.getOrNull() ?: JSONObject()
+        val validPoint = json.optDouble("lat") in -90.0..90.0 && json.optDouble("lng") in -180.0..180.0
+        if (!json.optBoolean("active") || !settingsManager.isSpoofingActive || !validPoint) {
+            // A stop in either store wins, including a crash between commit() and apply().
+            if (settingsManager.isSpoofingActive) settingsManager.isSpoofingActive = false
+            return json.put("active", false)
+        }
+        // Resume at the saved snapshot coordinate, never extrapolate across process death.
+        if (json.optString("sim_mode") != "STILL" || json.optBoolean("is_route_mode")) {
+            json.put("start_timestamp", System.currentTimeMillis())
+        }
+        return json.put("sim_mode", "STILL")
+            .put("sim_bearing", 0.0)
+            .put("speed_m_s", 0.0)
+            .put("is_route_mode", false)
+            .put("route_points", JSONArray())
+            .put("route_distance_offset", 0.0)
+            .put("stop_at_destination", false)
     }
+
+    @Volatile private var lastJson: JSONObject? = readColdSnapshot()
+    internal val hasColdPoint = lastJson?.optBoolean("active") == true
+    private val coldPublication = CompletableDeferred<JSONObject?>()
+
+    // This job belongs to the process. A timed-out broadcast can stop waiting without
+    // cancelling a later bind, and a successful manual transition completes it with null.
+    internal fun onColdPublication(restore: suspend (Context, JSONObject) -> Unit): kotlinx.coroutines.Job? =
+        if (!hasColdPoint) null else scope.launch {
+            coldPublication.await()?.let { restore(context, it) }
+        }
+
     @Volatile private var publicationPending = lastJson != null
     private var nextCleanupAttemptAt = 0L
 
@@ -229,7 +279,7 @@ class ConfigManager(private val context: Context, private val rootManager: RootM
             XposedModuleStatus.service.collect { service ->
                 if (service != null) writeMutex.withLock {
                     publisher.onReconnect()
-                    lastJson?.let { publishLocked(it, service) }
+                    lastJson?.let { publishDesiredLocked(it, service) }
                 }
             }
         }
@@ -239,22 +289,60 @@ class ConfigManager(private val context: Context, private val rootManager: RootM
                 if (publicationPending) writeMutex.withLock {
                     val service = XposedModuleStatus.mService
                     if (publicationPending && service != null) lastJson?.let {
-                        publishLocked(it, service, notifyFailure = false)
+                        publishDesiredLocked(it, service, notifyFailure = false)
                     }
                 }
             }
         }
     }
 
-    private suspend fun write(json: JSONObject): Boolean = writeMutex.withLock { writeLocked(json) }
+    private suspend fun write(
+        json: JSONObject,
+        queueOnFailure: Boolean = true,
+        shouldWrite: (() -> Boolean)? = null,
+        onPublished: ((JSONObject) -> Unit)? = null
+    ): Boolean = writeMutex.withLock {
+        currentCoroutineContext().ensureActive()
+        if (shouldWrite != null && !shouldWrite()) {
+            return@withLock false
+        }
+        writeLocked(json, queueOnFailure, onPublished)
+    }
 
-    private fun writeLocked(json: JSONObject): Boolean {
-        // Remember the desired state even if a stop/pause happens while the service is disconnected.
-        // Reconnection must never replay an older active session over a newer stop request.
+    private fun writeLocked(
+        json: JSONObject,
+        queueOnFailure: Boolean = true,
+        onPublished: ((JSONObject) -> Unit)? = null,
+        patchBase: JSONObject? = null
+    ): Boolean {
+        if (!queueOnFailure) {
+            val service = XposedModuleStatus.mService
+            if (service == null) {
+                android.util.Log.w("LocationSpoofer", "Framework disconnected; start/stop configuration not queued")
+                _writeFailures.tryEmit(Unit)
+                return false
+            }
+            if (!publishLocked(json, service, markPendingOnFailure = false)) {
+                return false
+            }
+            if (!transportPrefs.edit().putString("desired_config", json.toString()).commit()) {
+                android.util.Log.w("LocationSpoofer", "Configuration published, but failed to persist desired_config; scheduling fallback overwrite")
+                transportPrefs.edit().remove("desired_config").apply()
+                transportPrefs.edit().putString("desired_config", json.toString()).apply()
+            }
+            lastJson = json
+            publicationPending = false
+            coldPublication.complete(null)
+            pendingPublication.clear()
+            onPublished?.invoke(json)
+            return true
+        }
+        // Only replace the pending completion once the new desired snapshot is accepted.
         if (!transportPrefs.edit().putString("desired_config", json.toString()).commit()) {
             _writeFailures.tryEmit(Unit)
             return false
         }
+        pendingPublication.accept(json, patchBase, onPublished)
         lastJson = json
         publicationPending = true
         val service = XposedModuleStatus.mService
@@ -263,13 +351,27 @@ class ConfigManager(private val context: Context, private val rootManager: RootM
             _writeFailures.tryEmit(Unit)
             return false
         }
-        return publishLocked(json, service)
+        return publishDesiredLocked(json, service)
+    }
+
+    private fun publishDesiredLocked(
+        json: JSONObject,
+        service: io.github.libxposed.service.XposedService,
+        notifyFailure: Boolean = true
+    ): Boolean {
+        if (!publishLocked(json, service, notifyFailure)) return false
+        if (hasColdPoint && !coldPublication.isCompleted) {
+            coldPublication.complete(if (json.optBoolean("active")) json else null)
+        }
+        pendingPublication.complete(json)
+        return true
     }
 
     private fun publishLocked(
         json: JSONObject,
         service: io.github.libxposed.service.XposedService,
-        notifyFailure: Boolean = true
+        notifyFailure: Boolean = true,
+        markPendingOnFailure: Boolean = true
     ): Boolean {
         return try {
             val prefs = service.getRemotePreferences(FrameworkConfigChannel.GROUP)
@@ -299,7 +401,7 @@ class ConfigManager(private val context: Context, private val rootManager: RootM
             true
         } catch (error: Exception) {
             android.util.Log.e("LocationSpoofer", "Framework config publication failed", error)
-            publicationPending = true
+            if (markPendingOnFailure) publicationPending = true
             if (notifyFailure) _writeFailures.tryEmit(Unit)
             false
         }

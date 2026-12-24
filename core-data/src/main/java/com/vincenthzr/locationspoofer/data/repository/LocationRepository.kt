@@ -13,6 +13,12 @@ import com.vincenthzr.locationspoofer.utils.ConfigManager
 import com.vincenthzr.locationspoofer.utils.LSPosedManager
 import com.vincenthzr.locationspoofer.utils.RootManager
 import com.vincenthzr.locationspoofer.utils.SettingsManager
+import java.util.concurrent.atomic.AtomicLong
+import kotlinx.coroutines.channels.BufferOverflow
+import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.asSharedFlow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -24,6 +30,71 @@ class LocationRepository(
     private val savedRouteDao: SavedRouteDao,
     private val spoofingServiceController: SpoofingServiceController
 ) {
+    private val sessionCounter = AtomicLong(0L)
+
+    /** 每次成功启动或停止模拟时递增，用于丢弃过期的异步位置更新任务 */
+    val currentSessionId: Long get() = sessionCounter.get()
+
+    val foregroundServiceFailures = ForegroundServiceFailures.flow
+
+    private val pointUpdateSeq = AtomicLong()
+    fun nextPointUpdate(): Long = pointUpdateSeq.incrementAndGet()
+    fun isLatestPoint(sequence: Long): Boolean = pointUpdateSeq.get() == sequence
+
+    data class PublishedPoint(val sessionId: Long, val sequence: Long, val lat: Double, val lng: Double)
+    private val _publishedPoint = MutableSharedFlow<PublishedPoint>(
+        extraBufferCapacity = 1, onBufferOverflow = BufferOverflow.DROP_OLDEST
+    )
+    val publishedPoint = _publishedPoint.asSharedFlow()
+    private val _activeSession = MutableStateFlow<Long?>(null)
+    val activeSession = _activeSession.asStateFlow()
+    private val transitions = SessionTransitions()
+    // One coherent pair even if an update finishes while the service request is being prepared.
+    @Volatile var currentServicePosition = 0.0 to 0.0
+        private set
+
+    private val coldRestore = configManager.onColdPublication { context, snapshot ->
+        transitions.run {
+            // A manual start/stop may have won while the replay was in flight.
+            if (currentSessionId != 0L || !settingsManager.isSpoofingActive) return@run false
+            val lat = snapshot.getDouble("lat")
+            val lng = snapshot.getDouble("lng")
+            applyPosition(snapshot, lat, lng, "STILL", 0f, snapshot.optLong("start_timestamp"), false)
+            SpoofingState.realismLevel = snapshot.optInt("realism_level", settingsManager.realismLevel)
+            SpoofingState.speedFluctuationPct = snapshot.optInt("speed_fluctuation_pct", settingsManager.speedFluctuationPct)
+            SpoofingState.routeDistanceOffset = 0.0
+            settingsManager.savePublishedPosition(lat, lng)
+            changeSession(true, lat, lng)
+            startService(context)
+            true
+        }
+    }
+
+    private fun changeSession(active: Boolean, lat: Double, lng: Double) {
+        currentServicePosition = lat to lng
+        nextPointUpdate()
+        SpoofingState.isActive = active
+        val session = sessionCounter.incrementAndGet()
+        _activeSession.value = if (active) session else null
+    }
+
+    private fun applyPosition(
+        snapshot: JSONObject, lat: Double, lng: Double, mode: String, bearing: Float,
+        timestamp: Long, route: Boolean
+    ) {
+        SpoofingState.latitude = lat
+        SpoofingState.longitude = lng
+        SpoofingState.startTimestamp = timestamp
+        SpoofingState.simMode = mode
+        SpoofingState.simBearing = bearing
+        SpoofingState.routeJson = snapshot.optJSONArray("route_points")?.toString() ?: "[]"
+        SpoofingState.isRouteMode = route
+        SpoofingState.wifiJson = snapshot.optJSONObject("wifi_json")?.toString() ?: "[]"
+        SpoofingState.cellJson = snapshot.optJSONArray("cell_json")?.toString() ?: "[]"
+        SpoofingState.bluetoothJson = snapshot.optJSONArray("bluetooth_json")?.toString() ?: "[]"
+        SpoofingState.enableJitter = snapshot.optBoolean("enable_jitter", true)
+    }
+
     /** 用户在设置里选择的 root 方案；解析失败（脏数据/尚未设置）时退回 AUTO */
     private fun currentRootSolution(): RootSolution =
         try {
@@ -40,14 +111,24 @@ class LocationRepository(
     /** 强制停止目标 App，让它们下次启动时加载当前模块并订阅框架配置 */
     suspend fun forceStopApps(packages: List<String>) = rootManager.forceStopApps(packages)
 
-    /**
-     * 设备重启 / App 更新后的统一自愈入口：恢复 Root 后台运行权限，
-     * 并在模拟定位此前处于开启状态时重新调用 startSpoofing() 发布完整配置。
-     * 供 BootCompletedReceiver 和 MainViewModel.initialize() 共同复用，
-     * 避免这段逻辑两处各写一份。
-     */
-    suspend fun recoverAfterBoot(context: Context): Boolean {
+    /** Only the boot receiver waits for the foreground-service request, within its timeout. */
+    suspend fun recoverAfterBoot(context: Context, awaitColdRestore: Boolean = false): Boolean {
+        val recoverySession = currentSessionId
+        val restoring = coldRestore?.isCompleted == false
         val hasRoot = rootManager.checkRootAccess(currentRootSolution())
+        // The session ID changes before grantMockLocation/startForeground finish.
+        // Wait before checking the ID so a racing publication cannot end the broadcast early.
+        if (awaitColdRestore) coldRestore?.join()
+        if (currentSessionId != recoverySession || restoring) return hasRoot
+        if (SpoofingState.isActive) {
+            if (!spoofingServiceController.isRunning) transitions.run {
+                if (currentSessionId == recoverySession && !spoofingServiceController.isRunning) {
+                    startService(context)
+                }
+                true
+            }
+            return hasRoot
+        }
 
         if (settingsManager.isSpoofingActive) {
             val lastLat = settingsManager.lastSpoofedLat.toDoubleOrNull() ?: 0.0
@@ -61,11 +142,12 @@ class LocationRepository(
                     mockWifi = settingsManager.mockWifi,
                     mockCell = settingsManager.mockCell,
                     mockBluetooth = settingsManager.mockBluetooth,
-                    enableJitter = settingsManager.enableJitter
+                    enableJitter = settingsManager.enableJitter,
+                    expectedSessionId = recoverySession
                 )
             }
         } else if (spoofingServiceController.isRunning) {
-            stopSpoofing(context)
+            stopSpoofing(context, recoverySession)
         }
 
         return hasRoot
@@ -94,33 +176,15 @@ class LocationRepository(
         stopAtDestination: Boolean = false,
         enableStepSimulation: Boolean = true,
         stepCadenceSpm: Int = 165,
-        isAutoCadence: Boolean = true
-    ) {
-        SpoofingState.isActive = true
-        SpoofingState.latitude = lat
-        SpoofingState.longitude = lng
-        SpoofingState.startTimestamp = startTime
-        SpoofingState.realismLevel = settingsManager.realismLevel
-        SpoofingState.speedFluctuationPct = settingsManager.speedFluctuationPct
-        SpoofingState.routeDistanceOffset = 0.0
-        SpoofingState.simMode = simMode
-        SpoofingState.simBearing = simBearing
-        SpoofingState.wifiJson = wifiJson
-        SpoofingState.cellJson = cellJson
-        SpoofingState.bluetoothJson = bluetoothJson
-        SpoofingState.routeJson = routePointsToJson(routePoints)
-        SpoofingState.isRouteMode = isRouteMode
-        SpoofingState.enableJitter = enableJitter
-
-        // 与 stopSpoofing() 里的 revokeMockLocation() 对称：上一次停止模拟时会把
-        // android:mock_location 重置为 default（用于避免被系统安全中心一直记录为"模拟中"），
-        // 如果这里不重新授予，第二次开始模拟时该 AppOps 就会一直停留在 default，
-        // 导致"模拟一次后关闭再开就再也无法模拟"。
-        rootManager.grantMockLocation()
-
+        isAutoCadence: Boolean = true,
+        expectedSessionId: Long? = null
+    ): Boolean = transitions.run {
+        if (expectedSessionId != null && expectedSessionId != currentSessionId) return@run false
+        val realism = settingsManager.realismLevel
+        val fluctuation = settingsManager.speedFluctuationPct
         val alt = settingsManager.altitude.toDoubleOrNull() ?: 0.0
         val satCount = settingsManager.satelliteCount.toIntOrNull() ?: 20
-        configManager.saveConfig(
+        val published = configManager.saveConfig(
             lat,
             lng,
             true,
@@ -129,10 +193,10 @@ class LocationRepository(
             startTime,
             routePoints,
             isRouteMode,
-            SpoofingState.wifiJson,
+            wifiJson,
             appCoordinateSystems,
-            SpoofingState.cellJson,
-            SpoofingState.bluetoothJson,
+            cellJson,
+            bluetoothJson,
             mockWifi,
             mockCell,
             mockBluetooth,
@@ -143,22 +207,69 @@ class LocationRepository(
             stopAtDestination,
             enableStepSimulation,
             stepCadenceSpm,
-            isAutoCadence
+            isAutoCadence,
+            queueOnFailure = false,
+            sessionRealism = realism to fluctuation,
+            onPublished = {
+                SpoofingState.realismLevel = realism
+                SpoofingState.speedFluctuationPct = fluctuation
+                SpoofingState.routeDistanceOffset = 0.0
+                SpoofingState.latitude = lat
+                SpoofingState.longitude = lng
+                SpoofingState.startTimestamp = startTime
+                SpoofingState.simMode = simMode
+                SpoofingState.simBearing = simBearing
+                SpoofingState.wifiJson = wifiJson
+                SpoofingState.cellJson = cellJson
+                SpoofingState.bluetoothJson = bluetoothJson
+                SpoofingState.routeJson = routePointsToJson(routePoints)
+                SpoofingState.isRouteMode = isRouteMode
+                SpoofingState.enableJitter = enableJitter
+                settingsManager.savePublishedPosition(lat, lng)
+                changeSession(true, lat, lng)
+            }
         )
+        if (!published) return@run false
 
-        spoofingServiceController.startForeground(context, lat, lng)
+        startService(context)
+        true
     }
 
-    suspend fun stopSpoofing(context: Context) {
-        SpoofingState.isActive = false
-        SpoofingState.latitude = 0.0
-        SpoofingState.longitude = 0.0
-        SpoofingState.wifiJson = "[]"
-        SpoofingState.cellJson = "[]"
-        SpoofingState.bluetoothJson = "[]"
-        SpoofingState.routeJson = "[]"
-        SpoofingState.isRouteMode = false
-        configManager.saveConfig(0.0, 0.0, false)
+    private suspend fun startService(context: Context) {
+        // 与 stopSpoofing() 里的 revokeMockLocation() 对称：上一次停止模拟时会把
+        // android:mock_location 重置为 default（用于避免被系统安全中心一直记录为"模拟中"），
+        // 如果这里不重新授予，第二次开始模拟时该 AppOps 就会一直停留在 default，
+        // 导致"模拟一次后关闭再开就再也无法模拟"。
+        rootManager.grantMockLocation()
+        // A newer static point may have been published while grantMockLocation suspended.
+        val (lat, lng) = currentServicePosition
+        val serviceStarted = spoofingServiceController.startForeground(context, lat, lng)
+        if (!serviceStarted) {
+            android.util.Log.w("LocationSpoofer", "Config published, but SpoofingService failed to start")
+            ForegroundServiceFailures.report()
+        }
+    }
+
+    suspend fun stopSpoofing(context: Context, expectedSessionId: Long? = null): Boolean = transitions.run {
+        if (expectedSessionId != null && expectedSessionId != currentSessionId) return@run false
+        val published = configManager.saveConfig(
+            0.0,
+            0.0,
+            false,
+            queueOnFailure = false,
+            onPublished = {
+                SpoofingState.latitude = 0.0
+                SpoofingState.longitude = 0.0
+                SpoofingState.wifiJson = "[]"
+                SpoofingState.cellJson = "[]"
+                SpoofingState.bluetoothJson = "[]"
+                SpoofingState.routeJson = "[]"
+                SpoofingState.isRouteMode = false
+                settingsManager.isSpoofingActive = false
+                changeSession(false, 0.0, 0.0)
+            }
+        )
+        if (!published) return@run false
 
         // 1. 同步在当前进程清理所有可能残留的 TestProvider
         val lm = context.getSystemService(Context.LOCATION_SERVICE) as? LocationManager
@@ -193,6 +304,7 @@ class LocationRepository(
 
         // 3. 彻底重置系统的 mock_location 状态，防止被澎湃OS/系统安全中心记录为模拟中
         rootManager.revokeMockLocation()
+        true
     }
 
     val isFloatingJoystickShowing: Boolean get() = spoofingServiceController.isFloatingJoystickShowing
@@ -201,7 +313,7 @@ class LocationRepository(
         spoofingServiceController.setFloatingJoystickVisible(context, visible)
 
     /** 只改配置里的部分字段，见 [ConfigManager.patchConfig] */
-    suspend fun patchConfig(mutate: (JSONObject) -> Unit): Boolean = configManager.patchConfig(mutate)
+    suspend fun patchConfig(mutate: (JSONObject) -> Unit): Boolean = configManager.patchConfig(mutate = mutate)
 
     /** 系统进程读取的配置写入失败事件，界面据此提示用户 */
     val configWriteFailures get() = configManager.writeFailures
@@ -234,22 +346,16 @@ class LocationRepository(
         stopAtDestination: Boolean = false,
         enableStepSimulation: Boolean = true,
         stepCadenceSpm: Int = 165,
-        isAutoCadence: Boolean = true
-    ) {
-        SpoofingState.latitude = lat
-        SpoofingState.longitude = lng
-        SpoofingState.startTimestamp = startTime
-        SpoofingState.simMode = simMode
-        SpoofingState.simBearing = simBearing
-        SpoofingState.routeJson = routePointsToJson(routePoints)
-        SpoofingState.isRouteMode = isRouteMode
-        SpoofingState.wifiJson = wifiJson
-        SpoofingState.cellJson = cellJson
-        SpoofingState.bluetoothJson = bluetoothJson
-        SpoofingState.enableJitter = enableJitter
+        isAutoCadence: Boolean = true,
+        expectedSessionId: Long = currentSessionId,
+        expectedUpdateSeq: Long = nextPointUpdate()
+    ): Boolean {
+        if (!SpoofingState.isActive) return false
+        if (currentSessionId != expectedSessionId) return false
+
         val alt = settingsManager.altitude.toDoubleOrNull() ?: 0.0
         val satCount = settingsManager.satelliteCount.toIntOrNull() ?: 20
-        configManager.saveConfig(
+        return configManager.saveConfig(
             lat,
             lng,
             true,
@@ -258,10 +364,10 @@ class LocationRepository(
             startTime,
             routePoints,
             isRouteMode,
-            SpoofingState.wifiJson,
+            wifiJson,
             appCoordinateSystems,
-            SpoofingState.cellJson,
-            SpoofingState.bluetoothJson,
+            cellJson,
+            bluetoothJson,
             mockWifi,
             mockCell,
             mockBluetooth,
@@ -272,27 +378,31 @@ class LocationRepository(
             stopAtDestination,
             enableStepSimulation,
             stepCadenceSpm,
-            isAutoCadence
+            isAutoCadence,
+            shouldWrite = {
+                SpoofingState.isActive && currentSessionId == expectedSessionId &&
+                    pointUpdateSeq.get() == expectedUpdateSeq
+            },
+            onPublished = { snapshot ->
+                applyPosition(snapshot, lat, lng, simMode, simBearing, startTime, isRouteMode)
+                if (!isRouteMode && simMode == "STILL") {
+                    currentServicePosition = lat to lng
+                    settingsManager.savePublishedPosition(lat, lng)
+                    _publishedPoint.tryEmit(PublishedPoint(expectedSessionId, expectedUpdateSeq, lat, lng))
+                }
+            }
         )
     }
 
     suspend fun updateWifiJson(wifiJson: String, appCoordinateSystems: Map<String, String>) {
-        SpoofingState.wifiJson = wifiJson
-        // 同步写入配置文件,确保Xposed端能读取到WiFi数据
-        configManager.saveConfig(
-            SpoofingState.latitude,
-            SpoofingState.longitude,
-            SpoofingState.isActive,
-            SpoofingState.simMode,
-            SpoofingState.simBearing,
-            startTimestamp = SpoofingState.startTimestamp,
-            wifiJson = wifiJson,
-            appCoordinateSystems = appCoordinateSystems,
-            cellJson = SpoofingState.cellJson,
-            bluetoothJson = SpoofingState.bluetoothJson,
-            altitude = settingsManager.altitude.toDoubleOrNull() ?: 0.0,
-            satelliteCount = settingsManager.satelliteCount.toIntOrNull() ?: 20
-        )
+        val session = currentSessionId
+        configManager.patchConfig(
+            shouldWrite = { SpoofingState.isActive && session == currentSessionId }
+        ) { json ->
+            configManager.putWifi(json, wifiJson)
+            json.put("app_coordinate_systems", JSONObject(appCoordinateSystems))
+            SpoofingState.wifiJson = wifiJson
+        }
     }
 
     private fun routePointsToJson(points: List<RoutePoint>): String {

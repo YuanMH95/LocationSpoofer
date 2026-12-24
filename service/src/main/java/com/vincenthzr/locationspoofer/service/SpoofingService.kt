@@ -1,6 +1,7 @@
 package com.vincenthzr.locationspoofer.service
 
 import android.annotation.SuppressLint
+import com.vincenthzr.locationspoofer.data.repository.ForegroundServiceFailures
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
@@ -13,6 +14,7 @@ import android.os.Build
 import android.os.IBinder
 import android.os.PowerManager
 import androidx.core.app.NotificationCompat
+import com.vincenthzr.locationspoofer.utils.SettingsManager
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -32,31 +34,68 @@ class SpoofingService : Service() {
         private const val NOTIFICATION_ID = 1001
         private const val CHANNEL_ID = "SpoofingServiceChannel"
 
-        var isRunning = false
+        @Volatile var isRunning = false
             private set
     }
 
     override fun onCreate() {
         super.onCreate()
         locationManager = getSystemService(Context.LOCATION_SERVICE) as LocationManager
-        createNotificationChannel()
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        when (intent?.action) {
+        if (intent == null) {
+            val settings = SettingsManager(applicationContext)
+            val lat = settings.lastSpoofedLat.toDoubleOrNull() ?: 0.0
+            val lng = settings.lastSpoofedLng.toDoubleOrNull() ?: 0.0
+            return if (settings.isSpoofingActive && (lat != 0.0 || lng != 0.0)) {
+                startSpoofing(lat, lng, startId)
+            } else {
+                stopSelf(startId)
+                START_NOT_STICKY
+            }
+        }
+        return when (intent.action) {
             ACTION_START -> {
                 val lat = intent.getDoubleExtra(EXTRA_LAT, 0.0)
                 val lng = intent.getDoubleExtra(EXTRA_LNG, 0.0)
-                startSpoofing(lat, lng)
+                startSpoofing(lat, lng, startId)
             }
 
-            ACTION_STOP -> stopSpoofing()
+            ACTION_STOP -> {
+                stopSpoofing()
+                START_NOT_STICKY
+            }
+
+            else -> {
+                if (!isRunning) {
+                    stopSelf(startId)
+                    START_NOT_STICKY
+                } else {
+                    START_STICKY
+                }
+            }
         }
-        return START_STICKY
+    }
+
+    private fun startSpoofing(lat: Double, lng: Double, startId: Int): Int {
+        return try {
+            createNotificationChannel()
+            enterForeground(lat, lng)
+            isRunning = true
+            START_STICKY
+        } catch (e: Exception) {
+            android.util.Log.e("LocationSpoofer", "Failed to enter foreground", e)
+            isRunning = false
+            releaseWakeLock()
+            ForegroundServiceFailures.report()
+            stopSelf(startId)
+            START_NOT_STICKY
+        }
     }
 
     @SuppressLint("WakelockTimeout")
-    private fun startSpoofing(lat: Double, lng: Double) {
+    private fun enterForeground(lat: Double, lng: Double) {
         acquireWakeLock()
 
         val launchIntent = packageManager.getLaunchIntentForPackage(packageName) ?: Intent()
@@ -86,20 +125,11 @@ class SpoofingService : Service() {
             .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
             .build()
 
-        try {
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                startForeground(
-                    NOTIFICATION_ID,
-                    notification,
-                    ServiceInfo.FOREGROUND_SERVICE_TYPE_LOCATION
-                )
-            } else {
-                startForeground(NOTIFICATION_ID, notification)
-            }
-        } catch (e: Throwable) {
-            e.printStackTrace()
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            startForeground(NOTIFICATION_ID, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_LOCATION)
+        } else {
+            startForeground(NOTIFICATION_ID, notification)
         }
-        isRunning = true
     }
 
     private fun acquireWakeLock() {

@@ -637,4 +637,5 @@
     <string name="collection_route_delete_title">删除采集路线</string>
     <string name="collection_route_delete_message">删除“%1$s”及其全部采样数据？</string>
     <string name="local_collection_records_count">%1$d 个点位 · %2$d 条路线</string>
+    <string name="foreground_service_start_failed">配置已发布，但后台保活前台服务启动失败，请检查通知和后台运行权限</string>
 </resources>

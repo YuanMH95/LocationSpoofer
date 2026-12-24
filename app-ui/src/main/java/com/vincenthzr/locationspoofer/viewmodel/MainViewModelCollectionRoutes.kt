@@ -72,7 +72,7 @@ internal fun MainViewModel.selectCollectedRoute(id: Long) {
     pinnedLocationRecordId = null
     _uiState.update {
         it.copy(selectedCollectionRouteId = id, pinnedCollectedLocationId = null, pinnedLocationName = null,
-            latitudeInput = point.lat.toString(), longitudeInput = point.lng.toString(),
+            latitudeInput = formatCoordinateInput(point.lat), longitudeInput = formatCoordinateInput(point.lng),
             routePoints = route.route.geometry().map { p -> RoutePoint(p.lat, p.lng) },
             routePlanStage = com.vincenthzr.locationspoofer.data.model.RoutePlanStage.READY,
             useRealRoute = false)
@@ -101,7 +101,7 @@ internal suspend fun MainViewModel.environmentRecordsAt(lat: Double, lng: Double
 internal fun MainViewModel.prepareRouteSimulationOptions(onReady: () -> Unit) {
     val point = _uiState.value.routePoints.firstOrNull() ?: return
     viewModelScope.launch {
-        _uiState.update { it.copy(latitudeInput = point.lat.toString(), longitudeInput = point.lng.toString()) }
+        _uiState.update { it.copy(latitudeInput = formatCoordinateInput(point.lat), longitudeInput = formatCoordinateInput(point.lng)) }
         evaluateMockCapabilitiesSuspend(point.lat, point.lng)
         _uiState.update { state -> state.copy(
             mockWifi = state.mockWifi || state.canMockWifi,

@@ -37,8 +37,8 @@ internal fun MainViewModel.fetchCurrentLocation(ctx: Context, forceCallback: ((D
                 if (_uiState.value.longitudeInput.isEmpty() || _uiState.value.latitudeInput.isEmpty() || forceCallback != null) {
                     _uiState.update {
                         it.copy(
-                            latitudeInput = String.format("%.6f", loc.latitude),
-                            longitudeInput = String.format("%.6f", loc.longitude),
+                            latitudeInput = formatCoordinateInput(loc.latitude),
+                            longitudeInput = formatCoordinateInput(loc.longitude),
                             showCoordinateError = false
                         )
                     }
@@ -146,8 +146,8 @@ private fun MainViewModel.applyNativeLocation(
     if (_uiState.value.longitudeInput.isEmpty() || _uiState.value.latitudeInput.isEmpty() || forceCallback != null) {
         _uiState.update {
             it.copy(
-                latitudeInput = String.format("%.6f", finalLat),
-                longitudeInput = String.format("%.6f", finalLng),
+                latitudeInput = formatCoordinateInput(finalLat),
+                longitudeInput = formatCoordinateInput(finalLng),
                 showCoordinateError = false
             )
         }
@@ -309,8 +309,8 @@ internal fun MainViewModel.selectCollectedLocation(locationId: Long) {
             }
             _uiState.update {
                 it.copy(
-                    latitudeInput = record.location.lat.toString(),
-                    longitudeInput = record.location.lng.toString(),
+                    latitudeInput = formatCoordinateInput(record.location.lat),
+                    longitudeInput = formatCoordinateInput(record.location.lng),
                     selectedCollectionRouteId = null,
                     pinnedCollectedLocationId = locationId,
                     pinnedLocationName = name
@@ -547,11 +547,8 @@ internal suspend fun MainViewModel.fetchWifiFromWigleSync(lat: Double, lng: Doub
                         lat,
                         lng,
                         context.getString(R.string.wigle_import),
-                        "$latLngPrefix (${String.format("%.6f", lat)}, ${
-                            String.format(
-                                "%.6f",
-                                lng
-                            )
+                        "$latLngPrefix (${formatCoordinateInput(lat)}, ${
+                            formatCoordinateInput(lng)
                         })",
                         null, null, null
                     )
@@ -620,11 +617,8 @@ internal suspend fun MainViewModel.fetchCellFromOpenCellIdSync(lat: Double, lng:
                         lat,
                         lng,
                         context.getString(R.string.opencellid_import),
-                        "$latLngPrefix (${String.format("%.6f", lat)}, ${
-                            String.format(
-                                "%.6f",
-                                lng
-                            )
+                        "$latLngPrefix (${formatCoordinateInput(lat)}, ${
+                            formatCoordinateInput(lng)
                         })",
                         null, null, null
                     )

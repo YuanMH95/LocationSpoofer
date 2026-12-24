@@ -193,10 +193,17 @@ class MotionController(
         tickJob = null
     }
 
-    /** 进程重启后界面状态丢失但模拟仍在进行时，按 SpoofingState 恢复成定点模拟 */
-    fun syncFromSpoofingStateIfIdle() {
-        if (_state.value.mode == Mode.IDLE && SpoofingState.isActive) {
-            onStaticStarted(SpoofingState.latitude, SpoofingState.longitude)
+    /** Reconcile a reattached UI without interrupting a live joystick or route. */
+    fun syncStaticPosition(lat: Double, lng: Double) {
+        while (true) {
+            val current = _state.value
+            if (current.mode != Mode.IDLE && current.mode != Mode.STATIC) return
+            if (current.mode == Mode.STATIC && current.lat == lat && current.lng == lng) return
+            val updated = current.copy(mode = Mode.STATIC, lat = lat, lng = lng, speedMs = 0.0)
+            if (_state.compareAndSet(current, updated)) {
+                ensureTicking()
+                return
+            }
         }
     }
 

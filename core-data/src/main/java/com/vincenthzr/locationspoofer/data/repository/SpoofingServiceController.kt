@@ -1,6 +1,15 @@
 package com.vincenthzr.locationspoofer.data.repository
 
 import android.content.Context
+import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.asSharedFlow
+
+/** Both request rejection and failure inside Service.onStartCommand reach the same UI collector. */
+object ForegroundServiceFailures {
+    private val events = MutableSharedFlow<Unit>(extraBufferCapacity = 1)
+    val flow = events.asSharedFlow()
+    fun report() { events.tryEmit(Unit) }
+}
 
 /**
  * 对前台模拟服务的抽象。LocationRepository 所在的 :core-data 模块不能直接依赖
@@ -10,7 +19,7 @@ import android.content.Context
  */
 interface SpoofingServiceController {
     val isRunning: Boolean
-    fun startForeground(context: Context, lat: Double, lng: Double)
+    fun startForeground(context: Context, lat: Double, lng: Double): Boolean
     fun stop(context: Context)
 
     /** 悬浮摇杆当前是否显示 */

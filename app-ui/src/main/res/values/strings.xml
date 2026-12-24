@@ -637,4 +637,5 @@ Error details: %s</string>
     <string name="collection_route_delete_title">Delete collected route</string>
     <string name="collection_route_delete_message">Delete “%1$s” and all its collected samples?</string>
     <string name="local_collection_records_count">%1$d points · %2$d routes</string>
+    <string name="foreground_service_start_failed">Location config published, but the foreground keep-alive service failed to start. Check notification and background permissions.</string>
 </resources>

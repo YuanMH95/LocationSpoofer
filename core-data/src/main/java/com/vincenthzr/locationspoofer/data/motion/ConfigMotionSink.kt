@@ -3,6 +3,7 @@ package com.vincenthzr.locationspoofer.data.motion
 import com.vincenthzr.locationspoofer.data.model.RoutePoint
 import com.vincenthzr.locationspoofer.data.repository.LocationRepository
 import com.vincenthzr.locationspoofer.utils.ConfigManager
+import com.vincenthzr.locationspoofer.data.state.SpoofingState
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -15,7 +16,9 @@ class ConfigMotionSink(
     /** 非路线模式，Xposed 端在两次写入之间按方向和速度推算位置（见 RouteEngine 的 JOYSTICK 分支） */
     override suspend fun writeManual(lat: Double, lng: Double, bearing: Float, speedMs: Double, timestamp: Long) {
         locationRepository.patchConfig { json ->
-            configManager.putPosition(json, lat, lng)
+            configManager.putMotionPosition(json, lat, lng)
+            SpoofingState.isRouteMode = false
+            SpoofingState.simMode = "JOYSTICK"
             json.put("is_route_mode", false)
             json.put("sim_mode", "JOYSTICK")
             json.put("sim_bearing", bearing.toDouble())
@@ -36,7 +39,9 @@ class ConfigMotionSink(
     ) {
         val routeArray = JSONArray().apply { points.forEach { put(JSONObject().put("lat", it.lat).put("lng", it.lng)) } }
         locationRepository.patchConfig { json ->
-            configManager.putPosition(json, lat, lng)
+            configManager.putMotionPosition(json, lat, lng)
+            SpoofingState.isRouteMode = true
+            SpoofingState.simMode = preset.name
             json.put("is_route_mode", true)
             json.put("route_points", routeArray)
             json.put("sim_mode", preset.name)

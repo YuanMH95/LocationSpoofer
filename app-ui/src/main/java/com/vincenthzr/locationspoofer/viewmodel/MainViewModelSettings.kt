@@ -2,7 +2,6 @@ package com.vincenthzr.locationspoofer.viewmodel
 
 import com.vincenthzr.locationspoofer.ui.BuildConfig
 import android.content.Context
-import java.util.Locale
 import androidx.lifecycle.viewModelScope
 import com.vincenthzr.locationspoofer.ui.R
 import com.vincenthzr.locationspoofer.data.model.RoutePoint
@@ -30,7 +29,14 @@ import com.vincenthzr.locationspoofer.viewmodel.MainViewModel.ClusterData
 
 // MainViewModel 的设置、语言、Root 方案、搜索、API Key 与坐标系相关扩展函数
 
-// 初始化
+// 定点使用已发布的坐标快照，摇杆和路线使用运动控制器的实时坐标。
+private fun MainViewModel.currentSimulationPosition(): Pair<Double, Double> {
+    val motion = motionController.state.value
+    return if (motion.active && (SpoofingState.isRouteMode || SpoofingState.simMode != "STILL")) {
+        motion.lat to motion.lng
+    } else locationRepository.currentServicePosition
+}
+
 @OptIn(kotlinx.coroutines.FlowPreview::class)
 internal fun MainViewModel.initialize() {
     // 配置写入失败（多为 Root 权限被收回或系统目录不可写）时提示一次，10 秒内不重复
@@ -43,26 +49,38 @@ internal fun MainViewModel.initialize() {
             android.widget.Toast.makeText(context, R.string.config_write_failed, android.widget.Toast.LENGTH_LONG).show()
         }
     }
+    viewModelScope.launch {
+        var lastShown = 0L
+        locationRepository.foregroundServiceFailures.collect {
+            val now = System.currentTimeMillis()
+            if (now - lastShown < 10_000L) return@collect
+            lastShown = now
+            android.widget.Toast.makeText(context, R.string.foreground_service_start_failed, android.widget.Toast.LENGTH_LONG).show()
+        }
+    }
     viewModelScope.launch(Dispatchers.IO) {
         mergeLegacyRecords()
         val root = locationRepository.recoverAfterBoot(context)
-        // 进程重启后恢复的模拟是定点状态，让运动控制器（悬浮摇杆）接上这个位置
-        motionController.syncFromSpoofingStateIfIdle()
-
         // 模拟中恢复模拟坐标；否则（开启了"停留在上次位置"时）恢复上次选定的位置，不再自动跳到真实位置（issue #68）
         val restoredPosition = when {
             settingsRepository.isSpoofingActive -> settingsRepository.lastSpoofedLat to settingsRepository.lastSpoofedLng
             settingsRepository.keepLastMapPosition -> settingsRepository.getLastMapPosition()
             else -> null
+        }?.let { (lat, lng) ->
+            val latitude = lat.toDoubleOrNull() ?: return@let null
+            val longitude = lng.toDoubleOrNull() ?: return@let null
+            latitude to longitude
         }
 
         _uiState.update {
+            val active = SpoofingState.isActive
+            val position = if (active) currentSimulationPosition() else restoredPosition
             it.copy(
                 isInitializing = false,
                 hasRootAccess = root,
-                isSpoofingActive = settingsRepository.isSpoofingActive,
-                latitudeInput = restoredPosition?.first ?: it.latitudeInput,
-                longitudeInput = restoredPosition?.second ?: it.longitudeInput,
+                isSpoofingActive = active,
+                latitudeInput = position?.first?.let(::formatCoordinateInput) ?: it.latitudeInput,
+                longitudeInput = position?.second?.let(::formatCoordinateInput) ?: it.longitudeInput,
                 routePlanStage = RoutePlanStage.IDLE,
                 amapApiKey = settingsRepository.getAmapApiKey(),
                 baiduApiKey = settingsRepository.getBaiduApiKey(),
@@ -71,12 +89,47 @@ internal fun MainViewModel.initialize() {
                 checkBetaUpdates = settingsRepository.checkBetaUpdates
             )
         }
-        if (restoredPosition == null) {
+        if (restoredPosition == null && !SpoofingState.isActive) {
             fetchCurrentLocation(context)
         }
         withContext(Dispatchers.Main) { evaluateMockCapabilities() }
     }
 
+    viewModelScope.launch {
+        locationRepository.activeSession.collect { session ->
+            if (session == null) {
+                _uiState.update { it.copy(isSpoofingActive = false) }
+            } else if (session == locationRepository.currentSessionId && SpoofingState.isActive) {
+                val (lat, lng) = currentSimulationPosition()
+                if (!SpoofingState.isRouteMode && SpoofingState.simMode == "STILL") {
+                    motionController.syncStaticPosition(lat, lng)
+                }
+                _uiState.update {
+                    it.copy(
+                        isSpoofingActive = true,
+                        latitudeInput = formatCoordinateInput(lat),
+                        longitudeInput = formatCoordinateInput(lng)
+                    )
+                }
+            }
+        }
+    }
+    viewModelScope.launch {
+        locationRepository.publishedPoint.collect { point ->
+            if (locationRepository.currentSessionId == point.sessionId &&
+                locationRepository.isLatestPoint(point.sequence) &&
+                SpoofingState.isActive && !SpoofingState.isRouteMode && SpoofingState.simMode == "STILL"
+            ) {
+                motionController.onStaticStarted(point.lat, point.lng)
+                _uiState.update {
+                    it.copy(
+                        latitudeInput = formatCoordinateInput(point.lat),
+                        longitudeInput = formatCoordinateInput(point.lng)
+                    )
+                }
+            }
+        }
+    }
     observeMotionController()
 
     // 监听完整环境数据，同一坐标追加设备时记录数量不变，也必须刷新模拟能力。
@@ -725,15 +778,19 @@ internal fun MainViewModel.handleSpoofingIntent(intent: SpoofingIntent) {
         )
 
         is SpoofingIntent.MapPointMoved -> {
-            val now = System.currentTimeMillis()
-            if (now - lastMapMoveTime > 500) {
+            mapMoveJob?.cancel()
+            mapMoveJob = null
+            val now = android.os.SystemClock.elapsedRealtime()
+            if (now - lastMapMoveTime >= 500) {
                 lastMapMoveTime = now
                 confirmMapPoint(intent.lat, intent.lng, isDragging = true)
             } else {
-                mapMoveJob?.cancel()
+                val sessionId = locationRepository.currentSessionId
+                val waitMs = 500 - (now - lastMapMoveTime)
                 mapMoveJob = viewModelScope.launch {
-                    delay(500 - (now - lastMapMoveTime))
-                    lastMapMoveTime = System.currentTimeMillis()
+                    delay(waitMs)
+                    if (locationRepository.currentSessionId != sessionId) return@launch
+                    lastMapMoveTime = android.os.SystemClock.elapsedRealtime()
                     confirmMapPoint(intent.lat, intent.lng, isDragging = true)
                 }
             }

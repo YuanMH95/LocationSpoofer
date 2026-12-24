@@ -36,9 +36,9 @@ internal fun MainViewModel.startSpoofing() {
         return
     }
 
-    settingsRepository.isSpoofingActive = true
-    settingsRepository.lastSpoofedLat = lat.toString()
-    settingsRepository.lastSpoofedLng = lng.toString()
+    if (state.isSavingConfig) return
+    cancelPendingLocationUpdates()
+    val previousSession = locationRepository.currentSessionId
 
     viewModelScope.launch {
         _uiState.update { it.copy(isSavingConfig = true) }
@@ -54,7 +54,7 @@ internal fun MainViewModel.startSpoofing() {
 
         val updatedState = _uiState.value
         val now = System.currentTimeMillis()
-        locationRepository.startSpoofing(
+        val started = locationRepository.startSpoofing(
             context, lat, lng,
             "STILL", 0f, now,
             emptyList(), false,
@@ -65,19 +65,23 @@ internal fun MainViewModel.startSpoofing() {
             updatedState.mockWifi && updatedState.canMockWifi,
             updatedState.mockCell,
             updatedState.mockBluetooth && updatedState.canMockBluetooth,
-            updatedState.enableJitter
+            updatedState.enableJitter,
+            expectedSessionId = previousSession
         )
-        motionController.onStaticStarted(lat, lng)
-
-        // 稍作等待，确保 root shell 完全同步到磁盘
-        kotlinx.coroutines.delay(200)
-
-        if (updatedState.restartAppsOnSpoof) {
-            restartHookedAppsSilently()
+        val session = previousSession + 1
+        if (!started || locationRepository.currentSessionId != session || !SpoofingState.isActive) {
+            _uiState.update {
+                it.copy(isSpoofingActive = SpoofingState.isActive, isSavingConfig = false)
+            }
+            return@launch
         }
+        // activeSession initializes motion at publication. The original coordinates
+        // may already be obsolete after the Root/service calls above.
 
-        _uiState.update {
-            it.copy(isSpoofingActive = true, isSavingConfig = false)
+        _uiState.update { it.copy(isSpoofingActive = true, isSavingConfig = false) }
+        if (updatedState.restartAppsOnSpoof) {
+            delay(200)
+            if (locationRepository.currentSessionId == session) restartHookedAppsSilently(session)
         }
     }
 }
@@ -87,12 +91,13 @@ internal fun MainViewModel.startSpoofing() {
  * 由"开始模拟"弹窗里的开关驱动，用户已经通过默认打开的开关预先同意，这里不再二次确认。
  */
 
-private suspend fun MainViewModel.restartHookedAppsSilently() {
+private suspend fun MainViewModel.restartHookedAppsSilently(session: Long) {
     if (!BuildConfig.GLOBAL_SCHEME) {
         // 非全局方案：重启 LSPosed 作用域里勾选的全部 App（包括承担融合定位的 GMS）
         val apps = lsposedManager.getHookedApps(context)
         if (apps.isNotEmpty()) {
             locationRepository.checkRootAccess() // 确认 Root 授权，以便强制停止目标应用
+            if (locationRepository.currentSessionId != session) return
             locationRepository.forceStopApps(apps.map { it.packageName })
         }
         return
@@ -119,17 +124,17 @@ private suspend fun MainViewModel.restartHookedAppsSilently() {
     val toKill = targetPackages.filter { it.isNotBlank() && !exempt.contains(it) }
     if (toKill.isNotEmpty()) {
         locationRepository.checkRootAccess() // 确认 Root 授权，以便强制停止目标应用
+        if (locationRepository.currentSessionId != session) return
         locationRepository.forceStopApps(toKill)
     }
 }
 
 internal fun MainViewModel.stopSpoofing() {
-    settingsRepository.isSpoofingActive = false
-    locationSyncJob?.cancel()
-    locationSyncJob = null
-    motionController.onStopped()
+    cancelPendingLocationUpdates()
     viewModelScope.launch {
-        locationRepository.stopSpoofing(context)
+        val stopped = locationRepository.stopSpoofing(context)
+        if (!stopped || SpoofingState.isActive) return@launch
+        motionController.onStopped()
         _uiState.update {
             it.copy(isSpoofingActive = false)
         }

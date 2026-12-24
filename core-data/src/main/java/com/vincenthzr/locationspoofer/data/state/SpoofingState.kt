@@ -9,17 +9,17 @@ package com.vincenthzr.locationspoofer.data.state
  * 查询到实时坐标/周边无线环境数据的暴露面。
  */
 object SpoofingState {
-    var isActive = false
+    @Volatile var isActive = false
     var latitude = 0.0      // GCJ-02（高德坐标系，存入即为GCJ-02）
     var longitude = 0.0     // GCJ-02
     var wifiJson = "[]"
     var cellJson = "[]"
     var bluetoothJson = "[]"
-    var simMode = "STILL"
+    @Volatile var simMode = "STILL"
     var simBearing = 0f
     var startTimestamp = 0L
     var routeJson = "[]"
-    var isRouteMode = false
+    @Volatile var isRouteMode = false
     var enableJitter = true
 
     // 开始模拟时对真实度参数做快照：速度浮动决定"累计距离随时间的函数"，模拟途中改设置会让路线位置突然跳一段，

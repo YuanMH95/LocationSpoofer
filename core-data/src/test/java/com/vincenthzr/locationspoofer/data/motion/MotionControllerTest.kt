@@ -67,6 +67,36 @@ class MotionControllerTest {
     }
 
     @Test
+    fun `reattach initializes idle and corrects a stale static point`() {
+        controller.syncStaticPosition(start.lat, start.lng)
+        assertEquals(MotionController.Mode.STATIC, controller.state.value.mode)
+        assertEquals(start, here())
+        controller.syncStaticPosition(end.lat, end.lng)
+        assertEquals(end, here())
+        assertTrue(sink.manual.isEmpty())
+    }
+
+    @Test
+    fun `reattach leaves a live joystick alone`() {
+        controller.onStaticStarted(start.lat, start.lng)
+        controller.joystick(90.0, 1f)
+        val before = controller.state.value
+        controller.syncStaticPosition(end.lat, end.lng)
+        assertEquals(MotionController.Mode.MANUAL, before.mode)
+        assertEquals(before, controller.state.value)
+    }
+
+    @Test
+    fun `reattach does not interrupt a route`() {
+        startRoute()
+        val before = controller.state.value
+        controller.syncStaticPosition(end.lat, end.lng)
+        assertEquals(before, controller.state.value)
+        advance(1_000)
+        assertEquals(MotionController.Mode.ROUTE, controller.state.value.mode)
+    }
+
+    @Test
     fun `route playback advances along the path`() {
         startRoute()
         advance(10_000)

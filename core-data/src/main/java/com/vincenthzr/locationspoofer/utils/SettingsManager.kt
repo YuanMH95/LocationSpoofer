@@ -93,6 +93,15 @@ class SettingsManager(context: Context) {
         get() = prefs.getBoolean("check_beta_updates", false)
         set(value) = prefs.edit().putBoolean("check_beta_updates", value).apply()
 
+    /** Keep the recovery flag and coordinate pair in one preferences edit. */
+    internal fun savePublishedPosition(lat: Double, lng: Double) {
+        prefs.edit()
+            .putBoolean("is_spoofing_active", true)
+            .putString("last_spoofed_lat", lat.toString())
+            .putString("last_spoofed_lng", lng.toString())
+            .apply()
+    }
+
     var isSpoofingActive: Boolean
         get() = prefs.getBoolean("is_spoofing_active", false)
         set(value) = prefs.edit().putBoolean("is_spoofing_active", value).apply()

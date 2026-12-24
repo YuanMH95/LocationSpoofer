@@ -114,13 +114,24 @@ private fun MainViewModel.getEffectiveSpeedMs(): Double {
 internal fun MainViewModel.joystickMaxSpeedMs(): Float =
     getEffectiveSpeedMs().takeIf { it > 0.0 }?.toFloat() ?: SimMode.WALKING.speedMs.toFloat()
 
+internal fun MainViewModel.cancelPendingLocationUpdates() {
+    mapMoveJob?.cancel()
+    mapMoveJob = null
+    lastMapMoveTime = 0L
+    locationSyncJob?.cancel()
+    locationSyncJob = null
+}
+
 /** 首页地图确认选点 */
 
 internal fun MainViewModel.confirmMapPoint(lat: Double, lng: Double, isDragging: Boolean = false) {
+    val sessionId = locationRepository.currentSessionId
+    val updateSeq = locationRepository.nextPointUpdate()
+    if (!isDragging) cancelPendingLocationUpdates()
     _uiState.update {
         it.copy(
-            latitudeInput = String.format("%.6f", lat),
-            longitudeInput = String.format("%.6f", lng),
+            latitudeInput = formatCoordinateInput(lat),
+            longitudeInput = formatCoordinateInput(lng),
             mapConfirmedPoint = Pair(lat, lng),
             showCoordinateError = false
         )
@@ -128,9 +139,8 @@ internal fun MainViewModel.confirmMapPoint(lat: Double, lng: Double, isDragging:
     evaluateMockCapabilities()
     val state = _uiState.value
     if (state.isSpoofingActive) {
-        settingsRepository.lastSpoofedLat = lat.toString()
-        settingsRepository.lastSpoofedLng = lng.toString()
-        viewModelScope.launch {
+        locationSyncJob?.cancel()
+        locationSyncJob = viewModelScope.launch {
             if (state.mockWifi && !hasLocalWifiWithin50m(lat, lng) && !isDragging) {
                 fetchWifiFromWigleSync(lat, lng)
             }
@@ -139,6 +149,9 @@ internal fun MainViewModel.confirmMapPoint(lat: Double, lng: Double, isDragging:
             }
             evaluateMockCapabilitiesSuspend(lat, lng)
             val updatedState = _uiState.value
+            if (!updatedState.isSpoofingActive || locationRepository.currentSessionId != sessionId) {
+                return@launch
+            }
             locationRepository.updateConfig(
                 lat = lat,
                 lng = lng,
@@ -154,9 +167,10 @@ internal fun MainViewModel.confirmMapPoint(lat: Double, lng: Double, isDragging:
                 mockWifi = updatedState.mockWifi && updatedState.canMockWifi,
                 mockCell = updatedState.mockCell,
                 mockBluetooth = updatedState.mockBluetooth && updatedState.canMockBluetooth,
-                enableJitter = updatedState.enableJitter
+                enableJitter = updatedState.enableJitter,
+                expectedSessionId = sessionId,
+                expectedUpdateSeq = updateSeq
             )
-            motionController.onStaticStarted(lat, lng)
         }
     }
 }
@@ -309,14 +323,14 @@ private fun MainViewModel.fetchRealRouteAndStart(points: List<RoutePoint>, state
 }
 
 private fun MainViewModel.startSimulationWithPoints(pointsToRun: List<RoutePoint>, state: AppState) {
+    cancelPendingLocationUpdates()
+    val previousSession = locationRepository.currentSessionId
     val startPoint = pointsToRun.first()
 
     _uiState.update {
         it.copy(
-            latitudeInput = String.format("%.6f", startPoint.lat),
-            longitudeInput = String.format("%.6f", startPoint.lng),
-            routePlanStage = RoutePlanStage.RUNNING,
-            routePoints = pointsToRun
+            latitudeInput = formatCoordinateInput(startPoint.lat),
+            longitudeInput = formatCoordinateInput(startPoint.lng)
         )
     }
 
@@ -324,17 +338,12 @@ private fun MainViewModel.startSimulationWithPoints(pointsToRun: List<RoutePoint
     val now = System.currentTimeMillis()
     val speed = getEffectiveSpeedMs()
 
-    SpoofingState.startTimestamp = now
-    SpoofingState.latitude = startPoint.lat
-    SpoofingState.longitude = startPoint.lng
-    SpoofingState.simBearing = 0f
-
     viewModelScope.launch {
         // 配置必须来自路线起点，避免将此前地图位置的环境数据带入模拟。
         val records = environmentRecordsAt(startPoint.lat, startPoint.lng)
         val (wifi, cell, bluetooth) = locationToJson(records, startPoint.lat, startPoint.lng)
         _uiState.update { it.copy(collectedWifiJson = wifi, collectedCellJson = cell, collectedBluetoothJson = bluetooth) }
-        locationRepository.startSpoofing(
+        val started = locationRepository.startSpoofing(
             context,
             startPoint.lat,
             startPoint.lng,
@@ -355,15 +364,21 @@ private fun MainViewModel.startSimulationWithPoints(pointsToRun: List<RoutePoint
             stopAtDestination = _uiState.value.stopAtDestination,
             enableStepSimulation = _uiState.value.enableStepSimulation,
             stepCadenceSpm = _uiState.value.stepCadenceSpm,
-            isAutoCadence = _uiState.value.isAutoCadence
+            isAutoCadence = _uiState.value.isAutoCadence,
+            expectedSessionId = previousSession
         )
+        if (!started || locationRepository.currentSessionId != previousSession + 1 || !SpoofingState.isActive) return@launch
         val preset = MotionController.SpeedPreset(_uiState.value.routeSimMode.name, joystickMaxSpeedMs().toDouble())
         // 手动模式同样加载路线，只是以暂停状态开始、由悬浮摇杆控制，点"开始"后沿路线前进
         motionController.onRouteStarted(pointsToRun, preset, _uiState.value.stopAtDestination, now, startPaused = !isLoop)
         // 悬浮摇杆只在手动模式下出现；停止模拟后它会随 MotionController 结束会话自行关闭
         if (!isLoop) locationRepository.setFloatingJoystickVisible(context, true)
         _uiState.update {
-            it.copy(isSpoofingActive = true)
+            it.copy(
+                isSpoofingActive = true,
+                routePlanStage = RoutePlanStage.RUNNING,
+                routePoints = pointsToRun
+            )
         }
     }
 }
@@ -381,13 +396,12 @@ internal fun MainViewModel.cancelRoutePlanning() {
 }
 
 internal fun MainViewModel.stopRoutePlanning() {
-    settingsRepository.isSpoofingActive = false
-    locationSyncJob?.cancel()
-    locationSyncJob = null
-    motionController.onStopped()
-    environmentUpdateJob?.cancel()
+    cancelPendingLocationUpdates()
     viewModelScope.launch {
-        locationRepository.stopSpoofing(context)
+        val stopped = locationRepository.stopSpoofing(context)
+        if (!stopped || SpoofingState.isActive) return@launch
+        motionController.onStopped()
+        environmentUpdateJob?.cancel()
         _uiState.update {
             it.copy(
                 isSpoofingActive = false,
@@ -516,8 +530,8 @@ internal fun MainViewModel.loadSavedLocation(loc: SavedLocation) {
     val wifiCount = parseWifiCount(loc.wifiJson)
     _uiState.update {
         it.copy(
-            latitudeInput = String.format(java.util.Locale.US, "%.6f", loc.lat),
-            longitudeInput = String.format(java.util.Locale.US, "%.6f", loc.lng),
+            latitudeInput = formatCoordinateInput(loc.lat),
+            longitudeInput = formatCoordinateInput(loc.lng),
             collectedWifiJson = loc.wifiJson,
             collectedCellJson = loc.cellJson,
             wifiApCount = wifiCount,
@@ -586,8 +600,8 @@ internal fun MainViewModel.observeMotionController() {
 private fun MainViewModel.updatePosition(lat: Double, lng: Double, bearing: Float) {
     _uiState.update {
         it.copy(
-            latitudeInput = String.format("%.6f", lat),
-            longitudeInput = String.format("%.6f", lng),
+            latitudeInput = formatCoordinateInput(lat),
+            longitudeInput = formatCoordinateInput(lng),
             simBearing = bearing,
             showCoordinateError = false
         )

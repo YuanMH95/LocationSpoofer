@@ -36,7 +36,7 @@ class BootCompletedReceiver : BroadcastReceiver(), KoinComponent {
                 CoroutineScope(Dispatchers.IO).launch {
                     try {
                         val hasRoot = withTimeoutOrNull(RECOVERY_TIMEOUT_MS) {
-                            locationRepository.recoverAfterBoot(appContext)
+                            locationRepository.recoverAfterBoot(appContext, awaitColdRestore = true)
                         }
                         android.util.Log.i(
                             TAG,
