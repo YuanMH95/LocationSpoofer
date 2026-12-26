@@ -14,12 +14,12 @@ java -cp "$KOTLIN_TEST_CP" org.jetbrains.kotlin.cli.jvm.K2JVMCompiler -no-stdlib
     "$D"/data/repository/{SessionTransitions,LocationRepository,SpoofingServiceController}.kt \
     "$D"/data/state/SpoofingState.kt "$D"/data/model/{RootSolution,RootSetupTestResult,RoutePoint}.kt \
     "$D"/data/motion/{ConfigMotionSink,MotionController}.kt \
-    "$D"/utils/{XposedModuleStatus,ConfigManager,FrameworkConfigPublisher,PendingPublication,SystemFileCommands}.kt \
+    "$D"/utils/{XposedModuleStatus,ConfigManager,FrameworkConfigPublisher,PendingPublication,RecoveryPosition,SystemFileCommands}.kt \
     "$G"/utils/FrameworkConfigChannel.kt
 for ((i=0; i<${REPEAT:-1}; i++)); do
     java -cp "$out:$KOTLIN_TEST_CP" org.junit.runner.JUnitCore SessionIntegrationTest
     # ConfigManager and XposedModuleStatus live for the process. Isolate simulated boots.
-    for scenario in stopped disabled invalid corrupt legacy asyncService joystick route timeout manualStop start reattach; do
+    for scenario in stopped disabled invalid corrupt legacy legacyEquator legacyMeridian legacyOrigin legacyMalformed asyncService joystick route timeout manualStop start reattach; do
         java -Dscenario="$scenario" -cp "$out:$KOTLIN_TEST_CP" org.junit.runner.JUnitCore RecoveryIntegrationTest
     done
 done

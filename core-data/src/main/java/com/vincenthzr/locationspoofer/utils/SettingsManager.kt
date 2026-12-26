@@ -102,6 +102,8 @@ class SettingsManager(context: Context) {
             .apply()
     }
 
+    fun recoveryPosition(): Pair<Double, Double>? = parseRecoveryPosition(prefs.all)
+
     var isSpoofingActive: Boolean
         get() = prefs.getBoolean("is_spoofing_active", false)
         set(value) = prefs.edit().putBoolean("is_spoofing_active", value).apply()

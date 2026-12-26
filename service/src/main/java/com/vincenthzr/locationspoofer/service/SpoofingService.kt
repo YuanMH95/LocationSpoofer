@@ -45,11 +45,9 @@ class SpoofingService : Service() {
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         if (intent == null) {
-            val settings = SettingsManager(applicationContext)
-            val lat = settings.lastSpoofedLat.toDoubleOrNull() ?: 0.0
-            val lng = settings.lastSpoofedLng.toDoubleOrNull() ?: 0.0
-            return if (settings.isSpoofingActive && (lat != 0.0 || lng != 0.0)) {
-                startSpoofing(lat, lng, startId)
+            val position = SettingsManager(applicationContext).recoveryPosition()
+            return if (position != null) {
+                startSpoofing(position.first, position.second, startId)
             } else {
                 stopSelf(startId)
                 START_NOT_STICKY

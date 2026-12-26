@@ -9,6 +9,7 @@ class Context {
 
 class MemoryPrefs {
     private val values = java.util.concurrent.ConcurrentHashMap<String, Any>()
+    val all get() = values.toMap()
     fun getString(k: String, fallback: String?) = values[k] as? String ?: fallback
     fun getBoolean(k: String, fallback: Boolean) = values[k] as? Boolean ?: fallback
     fun edit() = this

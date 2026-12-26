@@ -18,13 +18,14 @@ class RootManager {
 class LSPosedManager { fun isModuleActive() = true }
 class SettingsManager(context: Context) {
     private val prefs = context.getSharedPreferences("app_settings", 0)
+    fun recoveryPosition() = parseRecoveryPosition(prefs.all)
     var isSpoofingActive: Boolean
-        get() = prefs.getBoolean("active", false)
-        set(value) { prefs.edit().putBoolean("active", value).apply() }
-    val lastSpoofedLat get() = prefs.getString("lat", "0")!!
-    val lastSpoofedLng get() = prefs.getString("lng", "0")!!
+        get() = prefs.getBoolean("is_spoofing_active", false)
+        set(value) { prefs.edit().putBoolean("is_spoofing_active", value).apply() }
+    val lastSpoofedLat get() = prefs.getString("last_spoofed_lat", "0")!!
+    val lastSpoofedLng get() = prefs.getString("last_spoofed_lng", "0")!!
     fun savePublishedPosition(lat: Double, lng: Double) {
-        prefs.edit().putString("lat", lat.toString()).putString("lng", lng.toString()).apply()
+        prefs.edit().putString("last_spoofed_lat", lat.toString()).putString("last_spoofed_lng", lng.toString()).apply()
         isSpoofingActive = true
     }
     fun getAppCoordinateSystems() = emptyMap<String, String>()

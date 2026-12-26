@@ -46,8 +46,18 @@ class RecoveryIntegrationTest {
                     return true
                 }
             }
+            val legacyPosition = when (scenario) {
+                "legacyEquator" -> 0.0 to 20.0
+                "legacyMeridian" -> 10.0 to 0.0
+                "legacyOrigin" -> 0.0 to 0.0
+                else -> 10.0 to 20.0
+            }
             if (scenario != "start") {
-                settings.savePublishedPosition(10.0, 20.0)
+                settings.savePublishedPosition(legacyPosition.first, legacyPosition.second)
+                if (scenario == "legacyMalformed") {
+                    context.getSharedPreferences("app_settings", 0).edit()
+                        .putString("last_spoofed_lat", "broken").commit()
+                }
                 if (scenario == "disabled") settings.isSpoofingActive = false
                 val cold = JSONObject().put("active", scenario != "stopped")
                     .put("lat", if (scenario == "invalid") 100.0 else 11.0).put("lng", 22.0)
@@ -59,7 +69,7 @@ class RecoveryIntegrationTest {
                     .put("is_route_mode", scenario == "route")
                     .put("route_points", JSONArray().put(JSONObject().put("lat", 11.0)))
                     .put("sim_bearing", 90.0).put("speed_m_s", 3.0).put("route_distance_offset", 20.0)
-                if (scenario != "legacy") {
+                if (!scenario.startsWith("legacy")) {
                     val raw = if (scenario == "corrupt") "{broken" else cold.toString()
                     context.getSharedPreferences("framework_config_state", 0).edit()
                         .putString("desired_config", raw).commit()
@@ -89,12 +99,19 @@ class RecoveryIntegrationTest {
                     assertFalse(SpoofingState.isActive)
                     assertFalse(requested.isCompleted)
                 }
-                "legacy" -> {
+                "legacyMalformed" -> {
                     resumeGrant.complete(Unit)
                     XposedModuleStatus.update(framework)
                     assertTrue(repo.recoverAfterBoot(context, awaitColdRestore = true))
-                    assertEquals(10.0 to 20.0, repo.currentServicePosition)
-                    assertEquals(listOf(10.0 to 20.0), requests.toList())
+                    assertFalse(SpoofingState.isActive)
+                    assertTrue(requests.isEmpty())
+                }
+                "legacy", "legacyEquator", "legacyMeridian", "legacyOrigin" -> {
+                    resumeGrant.complete(Unit)
+                    XposedModuleStatus.update(framework)
+                    assertTrue(repo.recoverAfterBoot(context, awaitColdRestore = true))
+                    assertEquals(legacyPosition, repo.currentServicePosition)
+                    assertEquals(listOf(legacyPosition), requests.toList())
                     assertTrue(remote().getBoolean("active"))
                     assertEquals("STILL", remote().getString("sim_mode"))
                     assertEquals(1L, repo.activeSession.value)

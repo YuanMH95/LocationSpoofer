@@ -131,9 +131,7 @@ class LocationRepository(
         }
 
         if (settingsManager.isSpoofingActive) {
-            val lastLat = settingsManager.lastSpoofedLat.toDoubleOrNull() ?: 0.0
-            val lastLng = settingsManager.lastSpoofedLng.toDoubleOrNull() ?: 0.0
-            if (lastLat != 0.0 && lastLng != 0.0) {
+            settingsManager.recoveryPosition()?.let { (lastLat, lastLng) ->
                 startSpoofing(
                     context, lastLat, lastLng,
                     "STILL", 0f, System.currentTimeMillis(),
