@@ -611,14 +611,14 @@ class LocationHooker : XposedModule() {
         val btCount = btArray?.length() ?: 0
         val active = config.optBoolean("active", false)
         val mockBt = config.optBoolean("mock_bluetooth", true)
-        val lat = config.optDouble("lat", 0.0)
-        val lng = config.optDouble("lng", 0.0)
+        val hasCoord = config.optDouble("lat") in -90.0..90.0 &&
+            config.optDouble("lng") in -180.0..180.0
         val isGlobal = config.optBoolean("system_hook_global_mode", false)
         val sysPkgs = config.optJSONArray("system_hook_packages")?.length() ?: 0
-        val logKey = "$active|$mockBt|$lat|$lng|$cellCount|$btCount|$isGlobal|$sysPkgs"
+        val logKey = "$active|$mockBt|$hasCoord|$cellCount|$btCount|$isGlobal|$sysPkgs"
         if (logKey != lastOpenCellConfigLogKey) {
             lastOpenCellConfigLogKey = logKey
-            val msg = "[SysHook] 配置已加载[$source]: active=$active, globalMode=$isGlobal, 目标应用数=$sysPkgs, lat=$lat, lng=$lng, 蓝牙数=$btCount, 基站数=$cellCount"
+            val msg = "[SysHook] 配置已加载[$source]: active=$active, globalMode=$isGlobal, 目标应用数=$sysPkgs, hasCoord=$hasCoord, 蓝牙数=$btCount, 基站数=$cellCount"
             android.util.Log.i("LocationSpoofer", msg)
             XposedBridge.log(msg)
         }

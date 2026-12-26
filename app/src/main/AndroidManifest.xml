@@ -31,7 +31,9 @@
 
     <application
         android:name=".LocationApp"
-        android:allowBackup="true"
+        android:allowBackup="false"
+        android:fullBackupContent="@xml/backup_rules"
+        android:dataExtractionRules="@xml/data_extraction_rules"
         android:icon="@android:drawable/ic_menu_mylocation"
         android:label="LocationSpoofer"
         android:roundIcon="@android:drawable/ic_menu_mylocation"

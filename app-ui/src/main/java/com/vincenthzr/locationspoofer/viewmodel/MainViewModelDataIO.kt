@@ -469,7 +469,7 @@ internal fun MainViewModel.exportEnvironmentData(
             val dataPackage = com.vincenthzr.locationspoofer.data.db.LocationSpooferDataPackage(
                 version = 4,
                 exportTimestamp = System.currentTimeMillis(),
-                appVersion = "2.0.0",
+                appVersion = com.vincenthzr.locationspoofer.ui.BuildConfig.VERSION_NAME,
                 locations = locations,
                 collectionRoutes = collectionRoutes,
                 savedLocations = savedLocations,
@@ -671,6 +671,8 @@ internal fun MainViewModel.applyImportPackage(
                     amapApiKey = settingsRepository.getAmapApiKey(),
                     baiduApiKey = settingsRepository.getBaiduApiKey(),
                     googleApiKey = settingsRepository.getGoogleApiKey(),
+                    wigleToken = settingsRepository.getWigleApiToken(),
+                    opencellidToken = settingsRepository.getOpencellidApiToken(),
                     mapType = try {
                         AppMapType.valueOf(settingsRepository.getMapType())
                     } catch (e: Exception) {

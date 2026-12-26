@@ -22,19 +22,20 @@ class OpenCellIdClient {
             val request = Request.Builder()
                 .url(url)
                 .build()
-            val response = client.newCall(request).execute()
-            if (response.isSuccessful) {
-                val body = response.body?.string() ?: return@withContext false
-                val json = JSONObject(body)
-                if (json.has("error")) {
-                    // code 1 表示“未找到基站”，这实际上验证了密钥存在并且有效。
-                    // code 2 表示“API Key not known”或其他代码指示密钥无效。
-                    json.optInt("code") == 1
+            client.newCall(request).execute().use { response ->
+                if (response.isSuccessful) {
+                    val body = response.body?.string() ?: return@withContext false
+                    val json = JSONObject(body)
+                    if (json.has("error")) {
+                        // code 1 表示“未找到基站”，这实际上验证了密钥存在并且有效。
+                        // code 2 表示“API Key not known”或其他代码指示密钥无效。
+                        json.optInt("code") == 1
+                    } else {
+                        true
+                    }
                 } else {
-                    true
+                    false
                 }
-            } else {
-                false
             }
         } catch (e: Exception) {
             false
@@ -58,24 +59,20 @@ class OpenCellIdClient {
                         .url(url)
                         .build()
 
-                    val response = client.newCall(request).execute()
-                    val code = response.code
-                    if (response.isSuccessful) {
-                        val body = response.body?.string()
-                        if (body == null) {
-                            continue
+                    client.newCall(request).execute().use { response ->
+                        if (response.isSuccessful) {
+                            val body = response.body?.string() ?: return@use
+                            val jsonObject = JSONObject(body)
+                            val cells = jsonObject.optJSONArray("cells")
+                            if (cells == null || cells.length() == 0) {
+                                return@use
+                            }
+                            val normalizedCells = normalizeOpenCellIdCells(cells)
+                            if (normalizedCells.length() == 0) {
+                                return@use
+                            }
+                            return@withContext normalizedCells.toString()
                         }
-                        val jsonObject = JSONObject(body)
-                        val cells = jsonObject.optJSONArray("cells")
-                        if (cells == null || cells.length() == 0) {
-                            continue
-                        }
-                        val normalizedCells = normalizeOpenCellIdCells(cells)
-                        if (normalizedCells.length() == 0) {
-                            continue
-                        }
-                        return@withContext normalizedCells.toString()
-                    } else {
                         // 请求未成功，尝试下一个半径
                     }
                 }

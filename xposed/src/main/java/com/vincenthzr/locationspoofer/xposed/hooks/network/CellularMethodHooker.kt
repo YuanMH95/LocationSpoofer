@@ -74,7 +74,7 @@ internal fun LocationHooker.hookCellEnvironment(
         val cellCountForLog = config.optJSONArray("cell_json")?.length() ?: 0
         XposedBridge.logOpenCellIdEvery(
             "$methodName:called:$mockCellForLog:$cellCountForLog",
-            "$methodName called active=true mockCell=$mockCellForLog cellJsonCount=$cellCountForLog lat=$lat lng=$lng"
+            "$methodName called active=true mockCell=$mockCellForLog cellJsonCount=$cellCountForLog"
         )
 
         when (methodName) {

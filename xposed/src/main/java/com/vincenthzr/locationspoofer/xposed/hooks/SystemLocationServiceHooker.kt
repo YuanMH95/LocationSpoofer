@@ -227,7 +227,7 @@ private fun LocationHooker.ensureCallbackHooked(callback: Any, vararg deliveryMe
                             RouteEngine.realisticAltitude(config),
                             getJitteredAccuracy()
                         )
-                        logLoc("[SysLoc] Rewrote location in callback $methodName for target binder (lat=${motion.lat}, lng=${motion.lng}, isGlobal=$isGlobal)"
+                        logLoc("[SysLoc] Rewrote location in callback $methodName for target binder (isGlobal=$isGlobal)"
                         )
                     }
                 }
@@ -592,7 +592,7 @@ internal fun LocationHooker.hookSystemLocationService(classLoader: ClassLoader) 
 
             if (fakeLoc != null) {
                 logLoc(
-                    "[SysHook] Injected fake location for ${explicitPkg ?: "caller"} (getLastLocation): lat=${motion.lat}, lng=${motion.lng}, provider=$provider"
+                    "[SysHook] Injected fake location for ${explicitPkg ?: "caller"} (getLastLocation): provider=$provider"
                 )
                 return@hookAllMethods fakeLoc
             }
@@ -779,7 +779,7 @@ internal fun LocationHooker.hookSystemLocationService(classLoader: ClassLoader) 
                                     if (onLocationMethod != null) {
                                         try {
                                             onLocationMethod.invoke(callback, fakeLoc)
-                                            logLoc("[SysLoc] Proactively dispatched fake location to getCurrentLocation callback for $pkgName (lat=${motion.lat}, lng=${motion.lng}, provider=$provider)"
+                                            logLoc("[SysLoc] Proactively dispatched fake location to getCurrentLocation callback for $pkgName (provider=$provider)"
                                             )
                                             return@hookAllMethods createDummyCancellationSignal()
                                         } catch (t: Throwable) {
@@ -1037,7 +1037,7 @@ internal fun LocationHooker.hookSystemLocationService(classLoader: ClassLoader) 
                                 getJitteredAccuracy()
                             )
                             if (fakeLoc != null) {
-                                logLoc("[SysLoc] LocationProviderManager.$mName intercepted for $pkgName (lat=${motion.lat}, lng=${motion.lng}, provider=$provider)")
+                                logLoc("[SysLoc] LocationProviderManager.$mName intercepted for $pkgName (provider=$provider)")
                                 return@hookAllMethods fakeLoc
                             }
                         }
@@ -1096,7 +1096,7 @@ internal fun LocationHooker.hookSystemLocationService(classLoader: ClassLoader) 
                                             it.name == "onLocation" && it.parameterTypes.size == 1
                                         }
                                         onLocMethod?.invoke(callback, fakeLoc)
-                                        logLoc("[SysLoc] LocationProviderManager.getCurrentLocation proactive dispatch for $targetPkg (lat=${motion.lat}, lng=${motion.lng}, provider=$provider)")
+                                        logLoc("[SysLoc] LocationProviderManager.getCurrentLocation proactive dispatch for $targetPkg (provider=$provider)")
                                         return@hookAllMethods createDummyCancellationSignal()
                                     }
                                 }
@@ -1169,7 +1169,7 @@ internal fun LocationHooker.hookSystemLocationService(classLoader: ClassLoader) 
                                     if (fakeLoc != null) {
                                         try {
                                             dispatchFakeLocationToListener(listener, fakeLoc)
-                                            logLoc("[SysLoc] LocationProviderManager.$mName proactive dispatch for $pkgName (lat=${motion.lat}, lng=${motion.lng}, provider=$providerName)")
+                                            logLoc("[SysLoc] LocationProviderManager.$mName proactive dispatch for $pkgName (provider=$providerName)")
                                         } catch (t: Throwable) {
                                             logLoc("[SysLoc] proactive dispatch error: $t")
                                         }
@@ -1269,7 +1269,7 @@ internal fun LocationHooker.hookSystemLocationService(classLoader: ClassLoader) 
                             val motion = getCurrentSpoofedMotion("WGS-84")
                             if (motion != null) {
                                 rewriteLocationArgs(chain.args, motion, RouteEngine.realisticAltitude(config), getJitteredAccuracy())
-                                logLoc("[SysLoc] Registration.acceptLocationChange rewrote location for $pkg (lat=${motion.lat}, lng=${motion.lng})")
+                                logLoc("[SysLoc] Registration.acceptLocationChange rewrote location for $pkg")
                             }
                         }
                     }
@@ -1323,7 +1323,7 @@ internal fun LocationHooker.hookSystemLocationService(classLoader: ClassLoader) 
                             val motion = getCurrentSpoofedMotion("WGS-84")
                             if (motion != null) {
                                 rewriteLocationArgs(chain.args, motion, RouteEngine.realisticAltitude(config), getJitteredAccuracy())
-                                logLoc("[SysLoc] ${tClazz.simpleName}.deliverOnLocationChanged rewrote location (lat=${motion.lat}, lng=${motion.lng})")
+                                logLoc("[SysLoc] ${tClazz.simpleName}.deliverOnLocationChanged rewrote location")
                             }
                         }
                     }

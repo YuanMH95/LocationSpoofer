@@ -45,12 +45,12 @@ class UpdateViewModel(private val context: Context) : ViewModel() {
                     .header("Accept", "application/vnd.github.v3+json")
                     .build()
 
-                val response = okHttpClient.newCall(request).execute()
-                if (!response.isSuccessful) {
-                    throw Exception("Failed to fetch updates: ${response.code}")
+                val jsonStr = okHttpClient.newCall(request).execute().use { response ->
+                    if (!response.isSuccessful) {
+                        throw Exception("Failed to fetch updates: ${response.code}")
+                    }
+                    response.body?.string() ?: "[]"
                 }
-
-                val jsonStr = response.body?.string() ?: "[]"
                 val jsonArray = JSONArray(jsonStr)
                 val releaseList = mutableListOf<GithubRelease>()
 

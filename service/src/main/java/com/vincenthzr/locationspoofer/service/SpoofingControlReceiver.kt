@@ -55,13 +55,9 @@ class SpoofingControlReceiver : BroadcastReceiver(), KoinComponent {
             settingsRepository.mockWifi, settingsRepository.mockCell, settingsRepository.mockBluetooth,
             settingsRepository.enableJitter
         )
-        settingsRepository.isSpoofingActive = true
-        settingsRepository.lastSpoofedLat = loc.lat.toString()
-        settingsRepository.lastSpoofedLng = loc.lng.toString()
     }
 
     private suspend fun handleStop(context: Context) {
-        settingsRepository.isSpoofingActive = false
         locationRepository.stopSpoofing(context)
     }
 }
