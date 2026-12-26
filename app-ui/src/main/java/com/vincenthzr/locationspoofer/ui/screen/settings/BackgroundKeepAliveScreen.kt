@@ -1,5 +1,10 @@
 package com.vincenthzr.locationspoofer.ui.screen.settings
 
+import android.content.ActivityNotFoundException
+import android.content.Context
+import android.content.Intent
+import android.net.Uri
+import android.provider.Settings
 import android.widget.Toast
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
@@ -165,29 +170,14 @@ fun BackgroundKeepAliveScreen(
                                         )
                                     )
                                     .noRippleClickable {
-                                        if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.M) {
-                                            try {
-                                                val intent =
-                                                    android.content.Intent(android.provider.Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS)
-                                                        .apply {
-                                                            data =
-                                                                android.net.Uri.parse("package:${context.packageName}")
-                                                        }
-                                                context.startActivity(intent)
-                                            } catch (_: Exception) {
-                                                try {
-                                                    val intent =
-                                                        android.content.Intent(android.provider.Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS)
-                                                    context.startActivity(intent)
-                                                } catch (e: Exception) {
-                                                    Toast.makeText(
-                                                        context,
-                                                        context.getString(R.string.open_battery_opt_failed, e.message ?: ""),
-                                                        Toast.LENGTH_SHORT
-                                                    ).show()
-                                                }
-                                            }
-                                        }
+                                        val appUri = Uri.fromParts("package", context.packageName, null)
+                                        context.openSystemSettings(
+                                            R.string.open_battery_opt_failed,
+                                            Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS, appUri),
+                                            Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS),
+                                            Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, appUri),
+                                            Intent(Settings.ACTION_MANAGE_APPLICATIONS_SETTINGS)
+                                        )
                                     }
                                     .padding(horizontal = 12.dp, vertical = 12.dp),
                                 verticalAlignment = Alignment.CenterVertically,
@@ -227,21 +217,12 @@ fun BackgroundKeepAliveScreen(
                                         )
                                     )
                                     .noRippleClickable {
-                                        try {
-                                            val intent =
-                                                android.content.Intent(android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS)
-                                                    .apply {
-                                                        data =
-                                                            android.net.Uri.parse("package:${context.packageName}")
-                                                    }
-                                            context.startActivity(intent)
-                                        } catch (e: Exception) {
-                                            Toast.makeText(
-                                                context,
-                                                context.getString(R.string.open_app_info_failed, e.message ?: ""),
-                                                Toast.LENGTH_SHORT
-                                            ).show()
-                                        }
+                                        val appUri = Uri.fromParts("package", context.packageName, null)
+                                        context.openSystemSettings(
+                                            R.string.open_app_info_failed,
+                                            Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, appUri),
+                                            Intent(Settings.ACTION_MANAGE_APPLICATIONS_SETTINGS)
+                                        )
                                     }
                                     .padding(horizontal = 12.dp, vertical = 12.dp),
                                 verticalAlignment = Alignment.CenterVertically,
@@ -294,4 +275,20 @@ fun BackgroundKeepAliveScreen(
             }
         }
     }
+}
+
+private fun Context.openSystemSettings(errorMessage: Int, vararg intents: Intent) {
+    var lastError: String? = null
+    for (intent in intents) {
+        try {
+            // Compose may supply a wrapped or non-Activity context.
+            startActivity(intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+            return
+        } catch (error: ActivityNotFoundException) {
+            lastError = error.message
+        } catch (error: SecurityException) {
+            lastError = error.message
+        }
+    }
+    Toast.makeText(this, getString(errorMessage, lastError.orEmpty()), Toast.LENGTH_SHORT).show()
 }
